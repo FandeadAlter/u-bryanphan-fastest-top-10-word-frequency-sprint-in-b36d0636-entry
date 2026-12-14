@@ -21,11 +21,11 @@ const n = buf.length;
 let cap = 65536, mask = cap - 1;
 let hashes = new Int32Array(cap), starts = new Int32Array(cap),
     lens = new Int32Array(cap), counts = new Int32Array(cap);
-let occ = new Int32Array(cap), occN = 0;
+let occ = new Int32Array(cap), occN = 0, limit = cap >> 1; // grow at load 0.5
 
 function grow() {
   const oh = hashes, os = starts, ol = lens, oc = counts, oo = occ, on = occN;
-  cap *= 2; mask = cap - 1;
+  cap *= 2; mask = cap - 1; limit = cap >> 1;
   hashes = new Int32Array(cap); starts = new Int32Array(cap);
   lens = new Int32Array(cap); counts = new Int32Array(cap);
   occ = new Int32Array(cap); occN = 0;
@@ -42,14 +42,17 @@ function grow() {
 let i = 0;
 while (i < n) {
   let b = buf[i];
-  if (b < 97 || b > 122) { i++; continue; } // whitespace between words
+  // One unsigned compare for a-z: (b - 97) wraps huge for b < 97.
+  if (((b - 97) >>> 0) > 25) { i++; continue; } // whitespace between words
   const start = i;
   let h = 0x811c9dc5 | 0;
-  while (i < n) {
-    b = buf[i];
-    if (b < 97 || b > 122) break;
+  // The first byte is already loaded and known to be a letter, so the
+  // inner loop hashes it directly instead of re-loading and re-checking.
+  for (;;) {
     h = Math.imul(h ^ b, 0x01000193); // FNV-1a step
-    i++;
+    if (++i >= n) break;
+    b = buf[i];
+    if (((b - 97) >>> 0) > 25) break;
   }
   const len = i - start;
   h ^= len;
@@ -59,7 +62,7 @@ while (i < n) {
     if (c === 0) { // first sighting of this word
       hashes[idx] = h; starts[idx] = start; lens[idx] = len; counts[idx] = 1;
       occ[occN++] = idx;
-      if (occN * 2 > cap) grow();
+      if (occN > limit) grow();
       break;
     }
     if (hashes[idx] === h && lens[idx] === len) {
