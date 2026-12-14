@@ -68,3 +68,54 @@ set, so the byte table ships.
   whitespace, 10- vs 11-letter words, 30 randomised texts.
 - Every generated benchmark input: output identical across all
   candidates that passed the edge suite.
+
+## Revision session (14 Dec 2026, afternoon)
+
+Hot-path critique: the scan loop paid two range compares per byte
+(`b < 97 || b > 122`), re-loaded and re-checked the first byte of every
+word (already loaded and validated by the outer loop), and multiplied
+`occN * 2` on every insert to test the grow threshold. Revision, all
+three removing work without changing the design or hash:
+
+- a-z test is one unsigned compare, `((b - 97) >>> 0) > 25` (wraps huge
+  for `b < 97`);
+- inner loop hashes the already-loaded first byte directly
+  (`for (;;) { hash; if (++i >= n) break; load; if separator break; }`);
+- grow threshold precomputed as `limit = cap >> 1`, refreshed in
+  `grow()`, tested as `occN > limit`.
+
+Measured process-per-run, candidates interleaved with rotating start
+order, median of 21, wall and child CPU (rusage) on this shared VM
+(startup ~180–210 ms wall here, so only deltas matter). Inputs:
+prose = generated 3.96 MB, 520k tokens, 19,979 distinct, zipf-ish;
+tie = generated 1.58 MB, 210k tokens, 70,000 distinct ×3 shuffled.
+
+| input | before wall | after wall | before CPU | after CPU |
+|---|---|---|---|---|
+| prose | 210.7 | **208.0** | 252.4 | **247.8** |
+| tie | 243.6 | **240.1** | 287.9 | 288.9 |
+
+An earlier identical-code round (without the added comments) gave
+prose CPU −7.4 ms / tie CPU −3.3 ms vs the same baseline; combined,
+the revision is neutral-to-slightly-better on both regimes and
+mechanistically removes per-byte/per-word/per-insert work, so it ships.
+
+Variants measured and rejected this session (same method, 15–21 reps):
+last-4-bytes pack per slot to skip short-word byte compares (prose
+CPU +3.5, tie wall +28 — per-byte shift/or costs more than the compare
+it saves); two-phase top-10 with byte-compared tie selection (CPU
++35–40 on both inputs — extra code/scan cost cold outweighs avoiding
+tie string materialisation); dropping the occupied list and/or hash
+array (within noise to +10 wall; hash array kept for engineered-
+collision probe rejection); initial cap 32K/128K and cap-by-file-size
+(noise to +22 CPU); djb2 shift hash (CPU −3 to −5, within noise —
+FNV-1a kept for its measured distribution).
+
+Correctness after the revision: all 4 kit examples byte-identical to
+reference; edge suite vs a Python reference all pass — ties at 10th,
+fewer than 10 distinct, `constructor`/`tostring`/`hasownproperty`,
+3,000-letter words sharing a 2,999-letter prefix, empty,
+whitespace-only, no trailing whitespace, prefix words (ab/aba/abb/b),
+mixed tab/CR/CRLF, a/z boundary letters, counts of 65,537 and 70,000,
+10 randomised texts. Outputs on both benchmark inputs identical to the
+pre-revision code.
